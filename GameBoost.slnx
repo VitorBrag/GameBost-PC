@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/GameBoost/GameBoost.csproj" />
+  <Project Path="tests/GameBoost.Tests.csproj" />
+</Solution>
