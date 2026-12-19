@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -39,21 +40,34 @@ namespace GameBoost
             using(var service=Registry.LocalMachine.OpenSubKey(Key))
             {
                 if(service==null)return "indisponível";
-                using(var services=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services"))
+                string start=Convert.ToString(service.GetValue("Start"));
+                return start=="2" && Equals(service.GetValue("DelayedAutoStart"),1)?"2d":start;
+            }
+        }
+        void ValidateDisable()
+        {
+            using(var service=Registry.LocalMachine.OpenSubKey(Key))
+            using(var services=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services"))
+            {
+                if(service==null||services==null)throw new InvalidOperationException("Configuração do serviço indisponível.");
+                string group=service.GetValue("Group") as string;
                 foreach(var key in services.GetSubKeyNames())
                 using(var candidate=services.OpenSubKey(key))
                 {
                     if(candidate==null || Equals(candidate.GetValue("Start"),4))continue;
                     var dependencies=candidate.GetValue("DependOnService") as string[];
-                    if(dependencies!=null && dependencies.Contains(name,StringComparer.OrdinalIgnoreCase))return "dependente ativo • "+key;
+                    var groups=candidate.GetValue("DependOnGroup") as string[];
+                    if((dependencies!=null&&dependencies.Contains(name,StringComparer.OrdinalIgnoreCase))||
+                        (!string.IsNullOrEmpty(group)&&groups!=null&&groups.Contains(group,StringComparer.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException("Serviço com dependente habilitado • "+key);
                 }
-                return Convert.ToString(service.GetValue("Start"))+(Equals(service.GetValue("DelayedAutoStart"),1)?"d":"");
             }
         }
         public bool Accepts(string value){return new[]{"2","2d","3","4"}.Contains(value);}
         public void Write(string value)
         {
             if(!Accepts(value))throw new InvalidDataException();
+            if(value=="4")ValidateDisable();
             string mode=value[0]=='2'?(value=="2d"?"delayed-auto":"auto"):value[0]=='3'?"demand":"disabled";
             Commands.Admin("& '"+System.IO.Path.Combine(Environment.SystemDirectory,"sc.exe")+"' config '"+name+"' start= "+mode+
                 " | Out-Null; if($LASTEXITCODE){throw 'Falha ao configurar serviço'}");
@@ -105,7 +119,7 @@ namespace GameBoost
         }
     }
 
-    internal static class AdvancedSettings
+    internal static partial class AdvancedSettings
     {
         internal const string Experience="https://learn.microsoft.com/windows/client-management/mdm/policy-csp-experience";
         internal const string Power="https://learn.microsoft.com/windows-hardware/design/device-experiences/powercfg-command-line-options";
@@ -150,7 +164,17 @@ namespace GameBoost
                 User("news","Aparência e Iniciar","Ocultar Notícias e interesses",@"Software\Microsoft\Windows\CurrentVersion\Feeds","ShellFeedsTaskbarViewMode","2","Remove o conteúdo de notícias da barra.","Clima e notícias deixam de aparecer na barra.",source:Taskbar),
                 User("edge.background","Privacidade e segundo plano","Encerrar Edge em segundo plano",@"Software\Policies\Microsoft\Edge","BackgroundModeEnabled","0","Impede persistência do Edge após fechar a última janela.","Extensões em segundo plano deixam de executar.",source:"https://learn.microsoft.com/deployedge/microsoft-edge-policies/backgroundmodeenabled",restart:"Reabrir Edge"),
                 User("edge.boost","Privacidade e segundo plano","Desativar inicialização rápida do Edge",@"Software\Policies\Microsoft\Edge","StartupBoostEnabled","0","Evita pré-carregar processos do Edge.","Primeira abertura pode levar mais tempo.",source:"https://learn.microsoft.com/deployedge/microsoft-edge-policies/startupboostenabled",restart:"Reabrir Edge"),
+                User("chrome.background","Privacidade e segundo plano","Encerrar Chrome em segundo plano",@"Software\Policies\Google\Chrome","BackgroundModeEnabled","0",
+                    "Evita manter o Chrome em execução após fechar a última janela quando o modo em segundo plano está ativo.",
+                    "Extensões e apps do Chrome em segundo plano podem parar.","Condicional",source:"https://chromeenterprise.google/policies/background-mode-enabled/",restart:"Depois de fechar as janelas do Chrome"),
                 User("phone.background","Privacidade e segundo plano","Restringir Vincular ao Celular em segundo plano",@"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications\Microsoft.YourPhone_8wekyb3d8bbwe","DisabledByUser","1","Limita atividade de fundo do aplicativo.","Pode interromper sincronização e notificações.","Condicional"),
+                User("teams.background","Privacidade e segundo plano","Restringir Microsoft Teams em segundo plano",@"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications\MSTeams_8wekyb3d8bbwe","DisabledByUser","1",
+                    "Limita a atividade em segundo plano concedida ao pacote Teams.","Pode atrasar notificações e chamadas. A preferência depende da edição do Teams.","Condicional",win11:true,
+                    source:"https://support.microsoft.com/windows/manage-background-activity-for-apps-in-windows-4f32dffe-b97c-4e7d-9dc5-7c9b45508e29"),
+                User("suggestions.finish","Aparência e Iniciar","Ocultar boas-vindas após atualizações",delivery,"SubscribedContent-310093Enabled","0",
+                    "Oculta a apresentação de novidades e sugestões após atualizações.","As sugestões de boas-vindas deixam de aparecer.",source:NotificationReference),
+                User("suggestions.lock","Aparência e Iniciar","Ocultar recomendações na tela de bloqueio",delivery,"RotatingLockScreenOverlayEnabled","0",
+                    "Reduz dicas sobrepostas à tela de bloqueio.","A opção depende do tema e da política de bloqueio."),
                 User("gamebar.capture","Gaming","Desativar captura da Game Bar",@"Software\Microsoft\Windows\CurrentVersion\GameDVR","AppCaptureEnabled","0",
                     "Impede novas capturas pelo recurso de jogo do Windows.","Capturas e clipes deixam de ficar disponíveis pela Game Bar.","Condicional",source:"https://support.xbox.com/help/games-apps/game-setup-and-play/get-to-know-game-bar-on-windows",restart:"Reabrir o jogo"),
                 Make("gpu.windowed","Gaming","Ativar otimizações para jogos em janela","Ativa o modelo de apresentação otimizado do Windows 11 para jogos DX10/DX11 em modo janela.",
@@ -175,6 +199,9 @@ namespace GameBoost
                     "Condicional","Plano Equilibrado com política de hibernação","Imediato quando o plano estiver ativo",Power,
                     new AcPolicy("238c9fa8-0aad-41ed-83f4-97be242c8f20","9d7815a6-7ee4-497e-8888-515a05f02364"),"0"),
                 Policy("background.policy","Restringir aplicativos de fundo",@"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy","LetAppsRunInBackground","2","Reduz atividade de fundo de aplicativos Windows.","Sincronização e notificações de aplicativos podem parar.","https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy","0","1","2"),
+                Policy("onedrive.sync","Bloquear sincronização do OneDrive",@"SOFTWARE\Policies\Microsoft\Windows\OneDrive","DisableFileSyncNGSC","1",
+                    "Impede a sincronização pelo cliente OneDrive nesta máquina.","Arquivos disponíveis apenas online podem deixar de ser acessíveis. Evite em pastas redirecionadas.",
+                    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-system","0","1"),
                 Policy("cortana.search","Desativar Cortana na pesquisa",@"SOFTWARE\Policies\Microsoft\Windows\Windows Search","AllowCortana","0",
                     "Remove a integração da assistente em versões que ainda a incluem.","Comandos por voz da Cortana deixam de funcionar.",
                     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search","0","1"),
@@ -187,9 +214,11 @@ namespace GameBoost
                 if(option.Compatibility=="Windows 11")option.Available=Environment.OSVersion.Version.Build>=(option.Id=="gpu.windowed"?22621:22000);
                 if(option.Id=="news"){option.Available=Environment.OSVersion.Version.Build<22000;option.Compatibility="Windows 10";}
                 if(option.Id=="cortana.search"){option.Available=option.Available && Environment.OSVersion.Version.Build<22000;option.Compatibility="Windows 10 Pro, Enterprise ou Education";}
+                if(option.Id=="chrome.background"){option.Available=BrowserReview.IsInstalled("chrome.exe");option.Compatibility="Windows 10/11 com Google Chrome instalado";}
                 if(option.Setting is AcPolicy)option.Available=option.Setting.Accepts(option.Setting.Read());
                 yield return option;
             }
+            foreach(var option in ReferenceTweaks())yield return option;
             foreach(var name in StartupService.Allowed)
             {
                 string title,side;
@@ -205,8 +234,21 @@ namespace GameBoost
                 var service=Make("service."+name,"Serviços opcionais",title,"Altera o tipo de inicialização deste serviço, após verificar dependentes.",
                     "Evita o início futuro de um serviço sem uso.",side,name=="SysMain"?"Experimental":"Condicional","Windows 10/11, se instalado",
                     "Após parar ou reiniciar o serviço","https://learn.microsoft.com/windows-server/administration/windows-commands/sc-config",new StartupService(name),"4");
-                service.Available=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+name,"Start",null)!=null;
+                using(var key=RegistryReads.Open(Registry.LocalMachine,@"SYSTEM\CurrentControlSet\Services\"+name))
+                    service.Available=key!=null&&key.GetValue("Start")!=null;
                 yield return service;
+            }
+            foreach(var adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                Guid id;
+                if((adapter.NetworkInterfaceType!=NetworkInterfaceType.Ethernet &&
+                    adapter.NetworkInterfaceType!=NetworkInterfaceType.Wireless80211) || !Guid.TryParse(adapter.Id,out id))continue;
+                yield return Make("net.suspend."+id.ToString("D"),"Rede","Desativar suspensão seletiva • "+adapter.Name,
+                    "Altera a suspensão seletiva NDIS somente no adaptador físico identificado.",
+                    "Pode contornar quedas de conexão após períodos ociosos quando esse comportamento já foi observado.",
+                    "Pode elevar o consumo. A mudança depende do suporte do driver.","Condicional","Windows 10/11 e adaptador físico compatível",
+                    "Na próxima reinicialização do adaptador ou do Windows",
+                    "https://learn.microsoft.com/powershell/module/netadapter/set-netadapterpowermanagement",new NetworkPowerSetting(id),"Disabled");
             }
             foreach(var game in prefs.Games)
                 yield return Make("fso."+game.Path,"Gaming","Desativar otimizações de tela cheia • "+Path.GetFileNameWithoutExtension(game.Path),

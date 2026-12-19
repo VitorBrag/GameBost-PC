@@ -42,6 +42,8 @@ namespace GameBoost
             Sub("Controles do Windows e do driver");
             body.Children.Add(Toolbar(
                 Design.Button("Taxa de atualização",()=>OpenSettings("ms-settings:display-advanced")),
+                Design.Button("Rede e disco por processo",()=>RunTool("resmon.exe")),
+                Design.Button("Adaptadores de rede",()=>RunTool("ncpa.cpl")),
                 Design.Button("Otimização de unidades",()=>RunTool("dfrgui.exe")),
                 Design.Button("Temporários e cache",()=>OpenSettings("ms-settings:storagesense")),
                 Design.Button("Diagnóstico e comentários",()=>OpenSettings("ms-settings:privacy-feedback")),
@@ -55,7 +57,7 @@ namespace GameBoost
             body.Children.Add(Toolbar(
                 Design.Button("Verificar arquivos do Windows",()=>Maintenance("Verificar arquivos","sfc.exe","/verifyonly",false)),
                 Design.Button("Reparar arquivos do Windows",()=>Maintenance("Reparar arquivos","sfc.exe","/scannow",true)),
-                Design.Button("Abrir Gerenciador de Tarefas",()=>RunTool("Taskmgr.exe")),
+                Design.Button("Reiniciar Explorer pelo Gerenciador de Tarefas",()=>RunTool("Taskmgr.exe")),
                 Design.Button("Reiniciar Windows",()=>{
                     if(Confirm("Reiniciar Windows","Salve seu trabalho. Solicitar reinicialização do computador agora?"))
                         Work("Agendar reinicialização",async()=>{
@@ -84,37 +86,5 @@ namespace GameBoost
             return new TextBox{Text=text,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12),
                 Background=Design.Surface,Foreground=Design.Text,BorderBrush=Design.Line,MaxHeight=500,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         }
-        void BenchmarkPage()
-        {
-            Heading("Benchmark","Compare capturas reais do mesmo jogo e cenário. Selecione uma fase para importar ou capturar.");
-            var phase=new ComboBox{ItemsSource=new[]{"Antes","Depois"},SelectedIndex=0,Width=180,HorizontalAlignment=HorizontalAlignment.Left};
-            body.Children.Add(phase);Design.Gap(body,9);
-            var input=SearchBox("PID do jogo mostrado no Gerenciador de Processos");
-            var grid=Design.Columns(115,-1);Design.Put(grid,Design.Label("PID do jogo",12,Design.Muted),0);Design.Put(grid,input,1);body.Children.Add(grid);Design.Gap(body,7);
-            body.Children.Add(Toolbar(
-                Design.Button("Importar CSV do PresentMon",()=>{
-                    var dialog=new OpenFileDialog{Filter="Capturas CSV (*.csv)|*.csv",CheckFileExists=true};
-                    if(dialog.ShowDialog()!=true)return;
-                    string label=(string)phase.SelectedItem;
-                    Work("Importar captura",async()=>{var parsed=await Task.Run(()=>FrameCapture.Parse(dialog.FileName,label));SaveBenchmark(parsed);});
-                },true),
-                Design.Button("Capturar 20 segundos",()=>{
-                    int pid;
-                    if(!int.TryParse(input.Text,out pid)||pid<=0){MessageBox.Show("Informe o PID do jogo em execução.");return;}
-                    var tool=PickExe();if(tool==null)return;
-                    string label=(string)phase.SelectedItem;
-                    Work("Capturar com PresentMon",async()=>{var captured=await Task.Run(()=>FrameCapture.Capture(tool,pid,label));SaveBenchmark(captured);});
-                })));
-            var before=store.Read<FrameResult>("benchmark-antes.json",()=>null);
-            var after=store.Read<FrameResult>("benchmark-depois.json",()=>null);
-            if(before!=null)Card(Design.Label(before.ToString()));
-            if(after!=null)Card(Design.Label(after.ToString()));
-            if(before!=null&&after!=null)
-                Card(Design.Label("Variação do FPS médio   "+((after.Average/before.Average)-1).ToString("+0.0%;−0.0%;0.0%")+
-                    "\nVariação de frametime P99   "+(after.P99-before.P99).ToString("+0.00;−0.00;0.00")+" ms",15));
-            if(before==null&&after==null)Card(Design.Label("Nenhuma captura salva. O CSV deve conter FrameTime ou MsBetweenPresents. A interface usa o fluxo com mais amostras e calcula os lows pela média dos frames mais lentos.",13,Design.Muted));
-        }
-        void SaveBenchmark(FrameResult result)
-        {store.Save(result.Label=="Antes"?"benchmark-antes.json":"benchmark-depois.json",result);Navigate("Benchmark");}
     }
 }

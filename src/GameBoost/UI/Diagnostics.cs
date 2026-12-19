@@ -22,6 +22,11 @@ namespace GameBoost
         void ProcessesPage()
         {
             Heading("Gerenciador de processos","Inspecione o consumo, a identidade e a origem de cada processo.");
+            processSummary=Design.Label("",12,Design.Muted);
+            body.Children.Add(Toolbar(Design.Button(groupProcesses?"Ver processos individuais":"Agrupar por aplicativo",()=>{
+                groupProcesses=!groupProcesses;Navigate("Processos");
+            }),Design.Button("Ver detalhes e ícone",ProcessDetails),Design.Button("Medir impacto dos apps",()=>Navigate(ImpactRoute))));
+            body.Children.Add(processSummary);Design.Gap(body,8);
             var controls=Design.Columns(-1,12,145,8,130);
             var search=new TextBox{Text=processFilter,Background=Design.Surface,Foreground=Design.Text,CaretBrush=Design.Text,Padding=new Thickness(8),
                 BorderBrush=Design.Line,ToolTip="Filtrar por nome, fabricante, classificação ou PID"};
@@ -33,12 +38,19 @@ namespace GameBoost
                 HeadersVisibility=DataGridHeadersVisibility.Column,SelectionMode=DataGridSelectionMode.Single,
                 Background=Design.Surface,RowBackground=Design.Surface,AlternatingRowBackground=Design.B("#1F2025"),Foreground=Design.Text,
                 BorderBrush=Design.Line,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,HorizontalGridLinesBrush=Design.Line,RowHeight=31,
-                EnableRowVirtualization=true,Height=Math.Max(320,ActualHeight-260)};
+                EnableRowVirtualization=true,EnableColumnVirtualization=true,Height=Math.Max(320,ActualHeight-312)};
             var header=new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader));
             header.Setters.Add(new Setter(Control.BackgroundProperty,Design.Soft));header.Setters.Add(new Setter(Control.ForegroundProperty,Design.Muted));
             header.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(5,8,5,8)));processGrid.ColumnHeaderStyle=header;
-            AddColumn("Processo","Name",160);AddColumn("PID","Pid",60);AddColumn("CPU %","Cpu",62);AddColumn("RAM MB","Ram",75);
-            AddColumn("Classificação","Category",132);AddColumn("Fabricante","Vendor",150);AddColumn("Executável","Path",320);
+            AddColumn(groupProcesses?"Aplicativo":"Processo","Name",160);
+            AddColumn(groupProcesses?"Qtd.":"PID",groupProcesses?"Count":"Pid",60);
+            AddColumn("CPU %","Cpu",65);AddColumn("RAM MiB","Ram",82);AddColumn("Classificação","Category",153);
+            if(!groupProcesses)
+            {
+                AddColumn("GPU %","Gpu",64);AddColumn("I/O MiB/s","IoMiB",85);AddColumn("TCP","Tcp",57);AddColumn("Threads","Threads",70);
+                AddColumn("Prioridade","Priority",100);AddColumn("Afinidade","Affinity",105);
+                AddColumn("Fabricante","Vendor",150);AddColumn("Executável","Path",320);
+            }
             body.Children.Add(processGrid);FilterProcesses();
         }
         void AddColumn(string title,string field,double width)
@@ -47,7 +59,15 @@ namespace GameBoost
         {
             if(processGrid==null)return;
             var selected=processGrid.SelectedItem as ProcessRow;
+            var selectedGroup=processGrid.SelectedItem as ProcessGroup;
             var list=rows.Where(r=>string.IsNullOrWhiteSpace(processFilter)||(r.Name+" "+r.Pid+" "+r.Category+" "+r.Vendor).IndexOf(processFilter,StringComparison.OrdinalIgnoreCase)>=0).OrderByDescending(r=>r.Ram).ToList();
+            processSummary.Text=list.Count+" processos   ·   "+ProcessGroup.Build(list).Count+" grupos   ·   I/O total por processo   ·   TCP estabelecido";
+            if(groupProcesses)
+            {
+                var groups=ProcessGroup.Build(list);processGrid.ItemsSource=groups;
+                if(selectedGroup!=null)processGrid.SelectedItem=groups.FirstOrDefault(g=>g.Key==selectedGroup.Key);
+                return;
+            }
             processGrid.ItemsSource=list;if(selected!=null)processGrid.SelectedItem=list.FirstOrDefault(r=>r.Pid==selected.Pid&&r.Birth==selected.Birth);
         }
         void InspectProcess()
@@ -59,10 +79,8 @@ namespace GameBoost
         void CloseProcess()
         {
             var row=processGrid.SelectedItem as ProcessRow;
-            if(row==null||!ProcessService.IsOptional(row.Path)){MessageBox.Show("Selecione um utilitário classificado como opcional.");return;}
-            if(!Confirm("Fechar processo","Solicitar o fechamento de "+row.Name+" (PID "+row.Pid+")? O aplicativo poderá pedir para salvar documentos."))return;
-            Work("Fechamento autorizado",async()=>{store.Log("Pedido autorizado • "+row.Name+" PID "+row.Pid);bool done=await Task.Run(()=>ProcessService.Close(row));
-                MessageBox.Show(done?"Processo encerrado.":"Pedido enviado. Verifique se o programa aguarda confirmação.");});
+            if(row==null){Notify("Use processos individuais e selecione a janela do aplicativo.",true);return;}
+            AskToCloseReviewedProcess(row);
         }
         void InspectFile(string path)
         {Work("Verificação local",async()=>{scanResult=await Task.Run(()=>Scanner.Inspect(path));Navigate("Segurança");});}
@@ -90,12 +108,9 @@ namespace GameBoost
         }
         void BoosterPage()
         {
-            Heading("Game Booster","Associe uma autorização individual ao executável de cada jogo.",Design.Button("Adicionar jogo",()=>{
-                var path=PickExe();if(path==null)return;
-                if(!prefs.Games.Any(g=>Booster.Matches(g.Path,path)))prefs.Games.Add(new GameRule{Path=path});
-                store.Save("perfis.json",prefs);ReloadCatalog();Navigate(page);
-            },true));
+            Heading("Ultra Gaming","Associe um perfil de sessão ao executável de cada jogo.",Design.Button("Adicionar jogo",()=>RegisterGame(PickExe()),true));
             BoosterControls();
+            GameLibraryPanel();
             var active=Design.Stack();active.Children.Add(Design.Label("JOGOS EM EXECUÇÃO",11,Design.Muted,true));Design.Gap(active,5);
             gameText=Design.Label(booster.Detected,18,null,true);active.Children.Add(gameText);Card(active);
             Sub("Perfis por jogo");
@@ -104,6 +119,7 @@ namespace GameBoost
             {
                 var p=Design.Stack();p.Children.Add(Design.Label(Path.GetFileNameWithoutExtension(rule.Path),16,null,true));p.Children.Add(Design.Label(rule.Path,12,Design.Muted));
                 Design.Gap(p,10);
+                AddSessionProfile(p,rule);
                 var check=new CheckBox{Content=Design.Label("Fechar o Mapa de Caracteres enquanto este jogo estiver aberto",13),IsChecked=rule.Enabled};
                 check.Click+=(s,e)=>{
                     if(check.IsChecked==true&&!Confirm("Autorizar perfil automático","Ao detectar este executável, fechar o Mapa de Caracteres e reabri-lo depois do último jogo autorizado? A seleção de caracteres da janela pode ser perdida.")){check.IsChecked=false;return;}
@@ -136,6 +152,7 @@ namespace GameBoost
                     Design.Gap(p,8);p.Children.Add(toggle);
                 }
                 if(GameScheduling.Eligible(rule.Path))AddSchedulingControls(p,rule);
+                gameProfileCards[rule.Path]=p;
                 Card(p);
             }
         }

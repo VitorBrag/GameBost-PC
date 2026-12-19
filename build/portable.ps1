@@ -3,9 +3,10 @@ param(
     [string]$RuntimeRoot
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot\hash.ps1"
 $repo=Split-Path $PSScriptRoot -Parent
 $payload=(Resolve-Path -LiteralPath $PublishDirectory).Path
-$out=Join-Path $repo 'dist\GameBoost-PC-2.0-x64-Portable.zip'
+$out=Join-Path $repo 'dist\GameBoost-PC-3.0.0-beta.7-x64-Portable.zip'
 $stage=Join-Path $repo ('artifacts\portable-'+[guid]::NewGuid().ToString('N'))
 $temporary=Join-Path $repo ('artifacts\portable-'+[guid]::NewGuid().ToString('N')+'.zip')
 New-Item -ItemType Directory -Path $stage | Out-Null
@@ -37,8 +38,14 @@ if ($RuntimeRoot) {
     }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'README.md') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $repo 'CHANGELOG.md') -Destination $stage
+$docs=Join-Path $stage 'docs'
+New-Item -ItemType Directory -Path $docs | Out-Null
+foreach($name in 'ULTIMATE-BETA.md','OTIMIZACOES.md'){
+    Copy-Item -LiteralPath (Join-Path $repo "docs\$name") -Destination $docs
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,$temporary,[IO.Compression.CompressionLevel]::Optimal,$false)
 Move-Item -LiteralPath $temporary -Destination $out -Force
 Write-Host "Distribuicao portatil x64 em $out"
-Get-FileHash -Algorithm SHA256 -LiteralPath $out | Select-Object -ExpandProperty Hash
+Get-GameBoostSha256 $out

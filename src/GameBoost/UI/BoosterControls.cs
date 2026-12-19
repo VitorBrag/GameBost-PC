@@ -11,6 +11,7 @@ namespace GameBoost
     public sealed partial class MainWindow
     {
         Forms.NotifyIcon tray;
+        readonly EcoMode ecoMode=new EcoMode();
         const string StartupKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
         const string StartupName="GameBoostPC";
         void ConfigureTray()
@@ -30,15 +31,18 @@ namespace GameBoost
                 tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>Dispatcher.Invoke(ShowFromTray);
             }
             tray.Visible=true;Hide();
+            if(prefs.EcoInTray && Environment.OSVersion.Version.Build>=22000 && !ecoMode.Enable())
+                store.Log("EcoQoS indisponível para o GameBoost PC.");
         }
         void ShowFromTray()
         {
-            Show();WindowState=WindowState.Normal;Activate();
+            ecoMode.Restore();Show();WindowState=WindowState.Normal;Activate();
             if(tray!=null)tray.Visible=false;
         }
         void DisposeTray()
         {
             if(tray==null)return;
+            ecoMode.Restore();
             tray.Visible=false;tray.ContextMenuStrip.Dispose();tray.Dispose();tray=null;
         }
         void BoosterControls()
@@ -47,7 +51,15 @@ namespace GameBoost
             var minimize=new CheckBox{IsChecked=prefs.MinimizeToTray,Content=Design.Label("Usar bandeja ao minimizar",13),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,16,5)};
             minimize.Click+=(s,e)=>{prefs.MinimizeToTray=minimize.IsChecked==true;store.Save("perfis.json",prefs);};
             bar.Children.Add(minimize);
-            using(var run=Registry.CurrentUser.OpenSubKey(StartupKey))
+            if(Environment.OSVersion.Version.Build>=22000)
+            {
+                var eco=new CheckBox{IsChecked=prefs.EcoInTray,Content=Design.Label("EcoQoS na bandeja",13),
+                    ToolTip="Reduz a prioridade energética do próprio GameBoost enquanto estiver na bandeja.",
+                    VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,16,5)};
+                eco.Click+=(s,e)=>{prefs.EcoInTray=eco.IsChecked==true;store.Save("perfis.json",prefs);};
+                bar.Children.Add(eco);
+            }
+            using(var run=RegistryReads.Open(Registry.CurrentUser,StartupKey))
             {
                 var exe=Path.Combine(AppContext.BaseDirectory,"GameBoost.exe");
                 var active=run!=null && run.GetValue(StartupName)!=null;

@@ -22,15 +22,22 @@ namespace GameBoost
         public bool AboveNormal {get;set;}
         public long AffinityMask {get;set;}
         public List<string> PauseMedia {get;set;}
+        public string SessionProfile {get;set;}
+        public string Genre {get;set;}
+        public bool LowerOptionalPriority {get;set;}
     }
 
     public sealed class Preferences
     {
-        public static readonly string[] Names={"Windows Original","Gaming Balanced","Gaming Performance","Full Performance","Competitive Gaming","Personalizado"};
+        public static readonly string[] Names={"Windows Original","Gaming Balanced","Gaming Performance","Full Performance","Competitive Gaming","Personalizado","ULTRA POWER"};
         public string Selected { get; set; }
         public List<Profile> Profiles { get; set; }
         public List<GameRule> Games { get; set; }
         public bool MinimizeToTray {get;set;}
+        public bool EcoInTray {get;set;}
+        public bool LowImpactMonitoring {get;set;}
+        public bool DisableAnimations {get;set;}
+        public int ProcessTarget {get;set;}
         public Preferences()
         {
             Selected = Names[0];
@@ -45,12 +52,16 @@ namespace GameBoost
             string mapped;
             if(Selected!=null && oldNames.TryGetValue(Selected,out mapped))Selected=mapped;
             var previous=Profiles??new List<Profile>();
+            previous=previous.Where(p=>p!=null&&!string.IsNullOrWhiteSpace(p.Name)).ToList();
             foreach(var profile in previous)
                 if(profile.Name!=null && oldNames.TryGetValue(profile.Name,out mapped))profile.Name=mapped;
-            Profiles=Names.Select(name=>new Profile{Name=name,Approved=previous.Where(p=>p.Name==name)
-                .SelectMany(p=>p.Approved??new List<string>()).Distinct().ToList()}).ToList();
-            if(!Names.Contains(Selected))Selected=Names[0];
-            if(Games==null)Games=new List<GameRule>();
+            Profiles=Names.Concat(previous.Select(p=>p.Name)).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(name=>new Profile{Name=name,Approved=previous.Where(p=>string.Equals(p.Name,name,StringComparison.OrdinalIgnoreCase))
+                .SelectMany(p=>p.Approved??new List<string>()).Where(id=>id!=null).Distinct().ToList()}).ToList();
+            var active=Profiles.FirstOrDefault(p=>string.Equals(p.Name,Selected,StringComparison.OrdinalIgnoreCase));
+            Selected=active==null?Names[0]:active.Name;
+            Games=(Games??new List<GameRule>()).Where(g=>g!=null&&!string.IsNullOrWhiteSpace(g.Path))
+                .GroupBy(g=>g.Path,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).ToList();
         }
     }
 
@@ -106,7 +117,8 @@ namespace GameBoost
     }
     public sealed class Option
     {
-        public string Id, Group, Title, Description, Risk, Target, Benefit, Effects, Compatibility, Restart, Source, Resource;
+        public string Id, Group, Title, Description, Risk, Target, Benefit, Effects, Compatibility, Restart, Source, Resource, Prerequisites;
+        public bool RequiresAdmin;
         public bool Available=true;
         public string Severity {get{return !Available||Group=="Ausente"?"Incompatível":Risk=="Baixo"?"Seguro":Risk=="Moderado"?"Condicional":Risk;}}
         public ISetting Setting;
@@ -119,6 +131,8 @@ namespace GameBoost
         public string After { get; set; }
         public string Status { get; set; }
         public DateTime Time { get; set; }
+        public string Origin { get; set; }
+        public string Group {get;set;}
     }
     public sealed class ChangeEngine
     {
@@ -126,6 +140,11 @@ namespace GameBoost
         readonly string journalFile;
         readonly Dictionary<string, Option> options;
         public List<Change> Journal { get; private set; }
+        public string GroupOf(Change change)
+        {
+            Option option;
+            return change.Group??(options.TryGetValue(change.Id,out option)?option.Group:"Outros");
+        }
         public ChangeEngine(Store storage, IEnumerable<Option> catalog, string journalFileName="backups.json")
         {
             store = storage;
@@ -134,11 +153,31 @@ namespace GameBoost
             Journal = store.Read(journalFile, () => new List<Change>());
         }
         void Save() { store.Save(journalFile, Journal); }
-        public string Apply(string id, IEnumerable<string> approved)
+        public int Import(IEnumerable<Change> incoming)
+        {
+            var accepted=new List<Change>();
+            foreach(var change in incoming)
+            {
+                Option option;
+                if(change==null||change.Id==null||!options.TryGetValue(change.Id,out option)||
+                    (change.Status!="Aplicado"&&change.Status!="Pendente")||
+                    change.After!=option.Target||!option.Setting.Accepts(change.Before))continue;
+                if(Journal.Concat(accepted).Any(item=>item.Status!="Restaurado"&&(item.Id==change.Id||
+                    (option.Resource!=null&&options.ContainsKey(item.Id)&&options[item.Id].Resource==option.Resource))))continue;
+                var current=option.Setting.Read();
+                if(current==change.After&&current!=change.Before)accepted.Add(change);
+            }
+            if(accepted.Count==0)return 0;
+            Journal.AddRange(accepted);
+            try{Save();}catch{foreach(var change in accepted)Journal.Remove(change);throw;}
+            return accepted.Count;
+        }
+        public string Apply(string id,IEnumerable<string> approved,string origin=null,Action<Change> externallyManagedWrite=null)
         {
             if (!approved.Contains(id)) throw new InvalidOperationException("Esta alteração precisa de aprovação.");
             var option = options[id];
-            if (!option.Available || option.Group=="Ausente")throw new InvalidOperationException("Recurso incompatível ou indisponível.");
+            if (!option.Available || option.Group=="Ausente" || !option.Setting.Accepts(option.Target))
+                throw new InvalidOperationException("Recurso incompatível ou indisponível.");
             string original = option.Setting.Read();
             if (!option.Setting.Accepts(original)) throw new InvalidOperationException("Estado incompatível ou recurso indisponível.");
             if (original == option.Target) return "Já configurado";
@@ -146,24 +185,32 @@ namespace GameBoost
                 (option.Resource!=null && options.ContainsKey(c.Id) && options[c.Id].Resource==option.Resource))))
                 throw new InvalidOperationException("Existe um backup aberto para este ajuste. Revise a restauração.");
             var change = new Change { Id = id, Title = option.Title, Before = original,
-                After = option.Target, Status = "Pendente", Time = DateTime.Now };
+                After = option.Target, Status = "Pendente", Time = DateTime.Now, Origin=origin, Group=option.Group };
             Journal.Add(change);
             try { Save(); } catch { Journal.Remove(change); throw; }
             store.Log("Backup criado • " + option.Title);
             if (option.Setting.Read() != original) throw new InvalidOperationException("Estado mudou durante a leitura. Revise o backup.");
             try
             {
-                option.Setting.Write(option.Target);
+                if(externallyManagedWrite!=null)externallyManagedWrite(change);
+                else option.Setting.Write(option.Target);
                 if (option.Setting.Read() != option.Target) throw new InvalidOperationException("O Windows não confirmou a alteração.");
             }
             catch
             {
-                try { Undo(change); }
+                try { if(externallyManagedWrite==null)Undo(change);else RecordRestored(change); }
                 catch (Exception rollback) {store.Log("Reversão pendente • "+option.Title+" • "+rollback.Message);}
                 throw;
             }
             change.Status = "Aplicado";
-            try { Save(); } catch { change.Status="Pendente"; throw; }
+            try { Save(); }
+            catch
+            {
+                change.Status="Pendente";
+                try{if(externallyManagedWrite==null)Undo(change);else RecordRestored(change);}
+                catch(Exception rollback){store.Log("Reversão pendente após erro no diário • "+option.Title+" • "+rollback.Message);}
+                throw;
+            }
             store.Log("Aplicado • " + option.Title);
             return change.Status;
         }
@@ -181,10 +228,24 @@ namespace GameBoost
                 option.Setting.Write(change.Before);
                 if (option.Setting.Read() != change.Before) throw new InvalidOperationException("Restauração não confirmada.");
             }
+            return MarkRestored(change);
+        }
+
+        public bool RecordRestored(Change change)
+        {
+            Option option;
+            if(!Journal.Contains(change)||change.Status=="Restaurado"||!options.TryGetValue(change.Id,out option)||
+                change.After!=option.Target||!option.Setting.Accepts(change.Before)||option.Setting.Read()!=change.Before)return false;
+            MarkRestored(change);
+            return true;
+        }
+
+        string MarkRestored(Change change)
+        {
             var previousStatus=change.Status;
             change.Status = "Restaurado";
             try { Save(); } catch { change.Status=previousStatus; throw; }
-            store.Log("Restaurado • " + option.Title);
+            store.Log("Restaurado • " + change.Title);
             return change.Status;
         }
     }

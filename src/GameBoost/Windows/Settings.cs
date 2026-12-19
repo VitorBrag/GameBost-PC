@@ -109,7 +109,7 @@ namespace GameBoost
                 "Transfere parte do agendamento gráfico para a GPU compatível. O resultado varia por jogo e driver. Exige administrador e reinicialização manual.", "Moderado",new GraphicsScheduling(),"2"));
             const string approved = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
             const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
-            using (var key = Registry.CurrentUser.OpenSubKey(run))
+            using (var key = RegistryReads.Open(Registry.CurrentUser,run))
             foreach (var name in new[] { "Spotify", "OneDrive", "Microsoft Teams", "com.squirrel.Teams.Teams" })
             {
                 // Keep known entries in the catalog so older backups can still be restored.
@@ -147,6 +147,13 @@ namespace GameBoost
                     item.Id=="animation"?"https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-systemparametersinfow":
                     "https://support.xbox.com/help/games-apps/game-setup-and-play/use-game-mode-gaming-on-pc";
                 item.Restart=item.Id=="hags"?"Reiniciar o Windows":item.Id=="animation"||item.Id.StartsWith("startup.")?"Próxima sessão":"Ao reabrir o aplicativo ou jogo";
+            }
+            foreach(var item in result)
+            {
+                item.RequiresAdmin=item.Setting is MachineValue||item.Setting is StartupService||item.Setting is OptionalWindowsComponent||
+                    item.Setting is MemoryAgent||item.Setting is GraphicsScheduling||item.Setting is NetworkPowerSetting;
+                if(item.RequiresAdmin)item.Prerequisites="Consentimento do Windows para a operação administrativa.";
+                else if(item.Setting is PowerPlan||item.Setting is AcPolicy)item.Prerequisites="Plano e política de energia disponíveis neste Windows.";
             }
             return result;
         }

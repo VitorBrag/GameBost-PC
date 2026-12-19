@@ -20,6 +20,8 @@ namespace GameBoost
         public string StoreId {get;set;}
         public string DisableId {get;set;}
         public bool Protected {get;set;}
+        public string ProtectionReason {get;set;}
+        public bool Bundle {get;set;}
         public bool Recommended {get;set;}
         public long? SizeKB {get;set;}
         public bool CanRemove {get{return !Protected && !string.IsNullOrEmpty(Package) && Apps.KnownFamily(Family);}}
@@ -75,11 +77,21 @@ namespace GameBoost
 
         const string InventoryScript=@"$packages=@(Get-AppxPackage -PackageTypeFilter Main,Framework,Resource,Bundle,Optional)
 $depend=@{}
-foreach($p in $packages){foreach($d in $p.Dependencies){$depend[[string]$d.PackageFullName]=$true}}
+foreach($p in $packages){
+    foreach($d in $p.Dependencies){
+        if($d.PackageFamilyName -and $d.PackageFamilyName -ne $p.PackageFamilyName){$depend[[string]$d.PackageFamilyName]=$true}
+    }
+}
+$bundles=@{}
+foreach($p in $packages){if($p.IsBundle){$bundles[$p.PackageFamilyName]=$p}}
 $start=@{}; if(Get-Command Get-StartApps -ErrorAction SilentlyContinue){
     Get-StartApps -ErrorAction SilentlyContinue | ForEach-Object {if($_.AppID -like '*!*'){$start[$_.AppID.Split('!')[0]]=$_.Name}}
 }
-$items=@(foreach($p in $packages){
+$seen=@{}
+$items=@(foreach($p in $packages | Sort-Object IsBundle,IsResourcePackage,IsFramework){
+    if($seen.ContainsKey($p.PackageFamilyName)){continue}; $seen[$p.PackageFamilyName]=$true
+    $target=$p
+    if($bundles.ContainsKey($p.PackageFamilyName)){$target=$bundles[$p.PackageFamilyName]}
     $logo=$null;$description=$null
     if(!$p.IsFramework -and !$p.IsResourcePackage){
        try{$m=Get-AppxPackageManifest -Package $p.PackageFullName; $logo=[string]$m.Package.Properties.Logo; $description=[string]$m.Package.Properties.Description}
@@ -88,8 +100,12 @@ $items=@(foreach($p in $packages){
     $icon=$null
     if($logo -and $p.InstallLocation -and !$logo.StartsWith('ms-resource:')){$icon=Join-Path $p.InstallLocation ($logo -replace '/', '\')}
     $name=$start[$p.PackageFamilyName]; if(!$name){$name=$p.Name}
-    [pscustomobject]@{Name=$name;Family=$p.PackageFamilyName;Package=$p.PackageFullName;Publisher=$p.Publisher;Icon=$icon;Description=$description;
-        Protected=[bool]($p.IsFramework -or $p.IsResourcePackage -or $p.IsBundle -or $p.NonRemovable -or $depend.ContainsKey($p.PackageFullName) -or !$p.IsDevelopmentMode -and $p.SignatureKind -eq 'System')}
+    $reason=$null
+    if($p.IsFramework -or $p.IsResourcePackage){$reason='Biblioteca ou recurso compartilhado'}
+    elseif($p.NonRemovable -or $target.NonRemovable -or $p.IsDevelopmentMode -or $target.SignatureKind -ne 'Store'){$reason='Pacote protegido pelo Windows ou origem não elegível'}
+    elseif($depend.ContainsKey($p.PackageFamilyName)){$reason='Dependência de outro pacote instalado'}
+    [pscustomobject]@{Name=$name;Family=$p.PackageFamilyName;Package=$target.PackageFullName;Publisher=$p.Publisher;Icon=$icon;Description=$description;
+        Protected=[bool]$reason;ProtectionReason=$reason;Bundle=[bool]$target.IsBundle}
 })
 ConvertTo-Json -InputObject $items -Compress";
         public static AppInventory Read()
@@ -105,17 +121,19 @@ ConvertTo-Json -InputObject $items -Compress";
             foreach(var item in inventory.Items)
             {
                 string[] offer;
-                if(Offers.TryGetValue(item.Family,out offer))
+                if(item.Family!=null && Offers.TryGetValue(item.Family,out offer))
                 {
                     if(item.Name==offer[0])item.Name=offer[1];
                     item.Category=offer[2];item.StoreId=offer[3];
-                    item.Recommended=offer[4]=="1" && item.CanRemove;
+                    item.Recommended=offer[4]=="1" && item.CanRemove && !string.IsNullOrEmpty(item.StoreId);
                     if(string.IsNullOrWhiteSpace(item.Description) || item.Description.StartsWith("ms-resource:",StringComparison.OrdinalIgnoreCase))
                         item.Description="Aplicativo opcional da categoria "+offer[2].ToLowerInvariant()+".";
                 }
-                else{item.Category="Sistema e outros pacotes";item.Protected=true;}
-                if(item.Family.StartsWith("Microsoft.YourPhone_",StringComparison.OrdinalIgnoreCase))
+                else{item.Category="Sistema e outros pacotes";item.Protected=true;item.ProtectionReason=item.ProtectionReason??"Fora do catálogo de remoção direta";}
+                if(string.Equals(item.Family,"Microsoft.YourPhone_8wekyb3d8bbwe",StringComparison.OrdinalIgnoreCase))
                     item.DisableId="phone.background";
+                if(string.Equals(item.Family,"MSTeams_8wekyb3d8bbwe",StringComparison.OrdinalIgnoreCase))
+                    item.DisableId="teams.background";
             }
             foreach(var item in DesktopApps())inventory.Items.Add(item);
             return inventory;
@@ -126,11 +144,11 @@ ConvertTo-Json -InputObject $items -Compress";
             foreach(var scope in new[]{RegistryHive.LocalMachine,RegistryHive.CurrentUser})
             foreach(var view in new[]{RegistryView.Registry64,RegistryView.Registry32})
             using(var root=RegistryKey.OpenBaseKey(scope,view))
-            using(var uninstall=root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall"))
+            using(var uninstall=RegistryReads.Open(root,@"Software\Microsoft\Windows\CurrentVersion\Uninstall"))
             {
                 if(uninstall==null)continue;
-                foreach(var id in uninstall.GetSubKeyNames())
-                using(var app=uninstall.OpenSubKey(id))
+                foreach(var id in RegistryReads.SubKeys(uninstall))
+                using(var app=RegistryReads.Open(uninstall,id))
                 {
                     if(app==null)continue;
                     var name=app.GetValue("DisplayName") as string;
@@ -143,6 +161,7 @@ ConvertTo-Json -InputObject $items -Compress";
                     var comment=app.GetValue("Comments") as string;
                     yield return new InstalledApp{Name=name,Publisher=publisher,Protected=true,Category="Aplicativos desktop",
                         DisableId=disable,Icon=app.GetValue("DisplayIcon") as string,
+                        ProtectionReason="Desinstalação pelo gerenciador de aplicativos do Windows",
                         Description=comment??"Aplicativo Win32. O Windows gerencia o desinstalador do fabricante.",
                         SizeKB=app.GetValue("EstimatedSize") is int?(long?)(uint)(int)app.GetValue("EstimatedSize"):null};
                 }
@@ -154,9 +173,15 @@ ConvertTo-Json -InputObject $items -Compress";
             if(!app.CanRemove)throw new InvalidOperationException("O aplicativo está protegido.");
             Commands.ReadPS("$family="+Quote(app.Family)+"; $full="+Quote(app.Package)+@"
 $all=@(Get-AppxPackage -PackageTypeFilter Main,Framework,Resource,Bundle,Optional)
-$p=$all | Where-Object {$_.PackageFullName -eq $full -and $_.PackageFamilyName -eq $family} | Select-Object -First 1
-if(!$p -or $p.NonRemovable -or $p.IsFramework -or $p.IsResourcePackage -or $p.IsBundle -or $p.SignatureKind -eq 'System'){throw 'Pacote indisponível ou protegido'}
-foreach($other in $all){if(@($other.Dependencies | Where-Object {$_.PackageFullName -eq $full}).Count){throw 'O pacote é uma dependência'}}
+$familyPackages=@($all | Where-Object {$_.PackageFamilyName -eq $family})
+$p=$familyPackages | Where-Object {$_.PackageFullName -eq $full} | Select-Object -First 1
+if(!$p -or $p.IsFramework -or $p.IsResourcePackage -or $p.SignatureKind -ne 'Store' -or
+   @($familyPackages | Where-Object {$_.NonRemovable -or $_.IsDevelopmentMode}).Count){throw 'Pacote indisponível ou protegido'}
+if(!$p.IsBundle -and @($familyPackages | Where-Object IsBundle).Count){throw 'Atualize o inventário para selecionar o bundle atual'}
+foreach($other in $all){
+    if($other.PackageFamilyName -eq $family){continue}
+    if(@($other.Dependencies | Where-Object {$_.PackageFamilyName -eq $family}).Count){throw 'O pacote é uma dependência'}
+}
 Remove-AppxPackage -Package $p.PackageFullName
 if(Get-AppxPackage | Where-Object {$_.PackageFamilyName -eq $family}){throw 'O Windows ainda lista o aplicativo'}");
         }

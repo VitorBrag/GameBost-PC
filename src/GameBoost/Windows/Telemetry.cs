@@ -11,10 +11,12 @@ namespace GameBoost
     public sealed class Sample
     {
         public DateTime Time;
-        public double? Cpu, Ram, Gpu, Disk, Thermal, GpuCelsius;
+        public double? Cpu, Ram, Gpu, Disk, Thermal, GpuCelsius, GpuHotspot, GpuWatts;
         public int Processes;
         public double UsedGB, TotalGB;
         public double? CommittedGB, CommitLimitGB;
+        public List<AdapterMemory> GraphicsMemory=new List<AdapterMemory>();
+        public Dictionary<int,double> ProcessGpu;
     }
     public sealed class Hardware
     {
@@ -54,7 +56,7 @@ namespace GameBoost
             string list = string.Join(" / ", names.Distinct());
             return new Hardware { Cpu = cpu, Vendor = vendor == "AuthenticAMD" ? "AMD" : vendor == "GenuineIntel" ? "Intel" : vendor,
                 Gpu = names.Count > 0 ? list : "Adaptador não identificado", Windows = (number >= 22000 ? "Windows 11" : "Windows") + " · Build " + build,
-                GamingGpu = names.Count>1 && names.Any(n => n.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase)>=0 || n.IndexOf("AMD",StringComparison.OrdinalIgnoreCase)>=0 || n.IndexOf("Radeon",StringComparison.OrdinalIgnoreCase)>=0) };
+                GamingGpu = names.Distinct(StringComparer.OrdinalIgnoreCase).Count()>1 };
         }
     }
     public sealed class Telemetry : IDisposable
@@ -81,7 +83,8 @@ namespace GameBoost
         [DllImport("pdh.dll", CharSet=CharSet.Unicode)] static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint format, ref uint bytes, out uint count, IntPtr buffer);
         [DllImport("pdh.dll")] static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr type, out CounterValue value);
         [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr query);
-        readonly IntPtr query, gpu, disk, temp;
+        readonly IntPtr query, gpu, disk, temp, dedicatedMemory, sharedMemory;
+        List<AdapterMemory> graphicsAdapters;
         readonly GpuTemperature gpuSensor=new GpuTemperature();
         long previousIdle, previousTotal;
         public Telemetry()
@@ -89,6 +92,8 @@ namespace GameBoost
             if (PdhOpenQuery(null, IntPtr.Zero, out query) == 0)
             {
                 PdhAddEnglishCounter(query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out gpu);
+                PdhAddEnglishCounter(query, @"\GPU Adapter Memory(*)\Dedicated Usage", IntPtr.Zero, out dedicatedMemory);
+                PdhAddEnglishCounter(query, @"\GPU Adapter Memory(*)\Shared Usage", IntPtr.Zero, out sharedMemory);
                 PdhAddEnglishCounter(query, @"\PhysicalDisk(_Total)\% Idle Time", IntPtr.Zero, out disk);
                 PdhAddEnglishCounter(query, @"\Thermal Zone Information(*)\Temperature", IntPtr.Zero, out temp);
                 PdhCollectQueryData(query);
@@ -117,9 +122,11 @@ namespace GameBoost
         }
         public static double? CpuDelta(long idle, long total)
         { return total > 0 && idle >= 0 && idle <= total ? (double?)(100.0 * (total-idle)/total) : null; }
-        public Sample Read()
+        public Sample Read(bool processGpu=false)
         {
             var s = new Sample { Time=DateTime.Now };
+            if(graphicsAdapters==null)graphicsAdapters=GpuMemory.Detect();
+            s.GraphicsMemory=graphicsAdapters.Where(a=>!a.IsSoftware).ToList();
             long idle, kernel, user;
             if (GetSystemTimes(out idle, out kernel, out user))
             {
@@ -151,12 +158,29 @@ namespace GameBoost
                 CounterValue v;
                 if (disk != IntPtr.Zero && PdhGetFormattedCounterValue(disk, 0x200, IntPtr.Zero, out v)==0 && v.Status<=1)
                     s.Disk = Math.Max(0,Math.Min(100,100-v.Number));
-                s.Gpu = Values(gpu).Where(k=>k.Key.IndexOf("luid_",StringComparison.OrdinalIgnoreCase)>=0)
+                var engines=Values(gpu).Where(k=>k.Key!=null&&k.Key.IndexOf("luid_",StringComparison.OrdinalIgnoreCase)>=0).ToList();
+                s.Gpu = engines
                     .GroupBy(k=>k.Key.Substring(k.Key.IndexOf("luid_",StringComparison.OrdinalIgnoreCase)).Split('#')[0])
                     .Select(g=>(double?)Math.Min(100,g.Sum(k=>k.Value))).DefaultIfEmpty(null).Max();
+                if(processGpu&&engines.Count>0)
+                {
+                    s.ProcessGpu=new Dictionary<int,double>();
+                    foreach(var counter in engines)
+                    {
+                        int end=counter.Key.IndexOf('_',4), pid;
+                        if(end<5||!counter.Key.StartsWith("pid_",StringComparison.OrdinalIgnoreCase)||
+                           !int.TryParse(counter.Key.Substring(4,end-4),out pid))continue;
+                        double current;
+                        s.ProcessGpu.TryGetValue(pid,out current);
+                        s.ProcessGpu[pid]=Math.Round(Math.Max(current,Math.Min(100,Math.Max(0,counter.Value))),1);
+                    }
+                }
                 s.Thermal = Values(temp).Select(k=>k.Value-273.15).Where(t=>t>=-20 && t<=150).Select(t=>(double?)t).DefaultIfEmpty(null).Max();
+                s.GraphicsMemory=GpuMemory.Merge(graphicsAdapters,Values(dedicatedMemory),Values(sharedMemory));
             }
             s.GpuCelsius=gpuSensor.Read();
+            s.GpuHotspot=gpuSensor.Hotspot;
+            s.GpuWatts=gpuSensor.Watts;
             return s;
         }
         public void Dispose() { gpuSensor.Dispose();if(query != IntPtr.Zero) PdhCloseQuery(query); }

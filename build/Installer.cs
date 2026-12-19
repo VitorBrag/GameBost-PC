@@ -11,7 +11,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Instalador do GameBoost PC")]
 [assembly: AssemblyProduct("GameBoost PC")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyInformationalVersion("3.0.0-beta.7")]
 
 internal static class Setup
 {
@@ -83,7 +84,7 @@ internal static class Setup
         link.TargetPath=exe;link.WorkingDirectory=release;link.Description="GameBoost PC";link.IconLocation=exe+",0";link.Save();
         using(var key=Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
-            key.SetValue("DisplayName","GameBoost PC");key.SetValue("DisplayVersion","2.0.0");key.SetValue("Publisher","GameBoost PC");
+            key.SetValue("DisplayName","GameBoost PC");key.SetValue("DisplayVersion","3.0.0-beta.7");key.SetValue("Publisher","GameBoost PC");
             key.SetValue("DisplayIcon",exe);key.SetValue("InstallLocation",Root);
             key.SetValue("UninstallString","\""+maintenance+"\" --uninstall");
         }
@@ -126,7 +127,7 @@ internal static class Setup
                 Font=new Font("Segoe UI",10),Icon=Icon.ExtractAssociatedIcon(Self)};
             f.Controls.Add(new Label{Text="GameBoost PC",Font=new Font("Segoe UI",23,FontStyle.Bold),Location=new Point(24,24),Size=new Size(470,52)});
             string mode=Verify();
-            f.Controls.Add(new Label{Text="2.0 — Full Performance Edition   /   Windows x64\n"+mode+"\n\nInstalação para este usuário em\n"+Root,Location=new Point(28,90),Size=new Size(465,105)});
+            f.Controls.Add(new Label{Text="3.0 — Ultimate Beta   /   Windows x64\n"+mode+"\n\nInstalação para este usuário em\n"+Root,Location=new Point(28,90),Size=new Size(465,105)});
             var button=new Button{Text="Instalar aplicativo",Location=new Point(27,211),Size=new Size(190,42),FlatStyle=FlatStyle.Flat,
                 ForeColor=Color.Black,BackColor=Color.FromArgb(255,83,90)};button.FlatAppearance.BorderSize=0;
             button.Click+=(s,e)=>{button.Enabled=false;try{Install();MessageBox.Show("Instalação concluída. Abra GameBoost PC pelo menu Iniciar.","GameBoost PC");f.Close();}catch(Exception error){MessageBox.Show(error.Message,"Instalação incompleta");button.Enabled=true;}};
